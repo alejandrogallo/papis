@@ -3,6 +3,7 @@ import os
 import json
 import logging
 import http.server
+import http.cookies
 import urllib.parse
 from typing import Any, List, Optional, Union, Tuple, Callable, Dict
 import functools
@@ -33,6 +34,8 @@ TAGS_SPLIT_RX = re.compile(r"\s*[,\s]\s*")
 TAGS_LIST = {}  # type: Dict[str, Optional[Dict[str, int]]]
 QUERY_PLACEHOLDER = "insert query..."
 PAPIS_FILE_ICON_CLASS = "papis-file-icon"
+PASSWORDS = {}  # type: Dict[str, List[str]]
+LOGGEDIN = []  # type: List[str]
 
 
 def _fa(name: str) -> str:
@@ -133,6 +136,8 @@ def _navbar(libname: str) -> t.html_tag:
                         "/library/{libname}/tags".format(libname=libname))
                     _li("Libraries", "/libraries")
                     _li("Explore", "#")
+                    if papis.config.getboolean("serve-login-enable"):
+                        _li("Login", "/login")
 
     return nav
 
@@ -300,6 +305,30 @@ def _document_view(libname: str, doc: papis.document.Document) -> t.html_tag:
     return result
 
 
+def _login_page() -> t.html_tag:
+    with t.html() as result:
+        _header("Login")
+        with t.body():
+            _navbar(libname="")
+            with _container():
+                t.h1("Welcome to papis")
+                t.p("Please type in the password to access the libraries",
+                    cls="alert alert-success")
+                with t.form(method="POST", action="/login"):
+                    with t.div(cls="mb-3"):
+                        t.label("Password", cls="form-label", _for="password")
+                        t.input_(name="password",
+                                 id="password",
+                                 placeholder="Password",
+                                 cls="form-control",
+                                 type="password")
+
+                    t.button("Submit",
+                             cls="form-control btn btn-success",
+                             type="submit")
+    return result
+
+
 def ensure_tags_list(tags: Union[str, List[str]]) -> List[str]:
     """
     Ensure getting a list of tags to render them.
@@ -450,11 +479,33 @@ def ok_html(fun: AnyFn) -> AnyFn:
     return wrapped
 
 
+def login_required(fun: AnyFn) -> AnyFn:
+    """
+    Decorator to mark stuff with login required.
+    """
+    if not papis.config.getboolean("serve-login-enable"):
+        return fun
+
+    def wrapped(self: Any, libname: str, *args: Any, **kwargs: Any) -> Any:
+        cook = http.cookies.SimpleCookie()  # type: http.cookies.SimpleCookie
+        cook.load(self.headers.get("Cookie"))
+        if libname not in cook:
+            self.redirect("/libraries")
+        if cook[libname].value in PASSWORDS.get(libname, []):
+            return fun(self, *args, **kwargs)
+
+    return wrapped
+
+
 class PapisRequestHandler(http.server.BaseHTTPRequestHandler):
 
     """
     The main request handler of the papis web application.
     """
+
+    server_version = "No-metadata-please"
+    protocol_version = "HTTP/1.1"
+
 
     def log_message(self, fmt: str, *args: Any) -> None:
         logger.info(fmt, *args)
@@ -486,6 +537,7 @@ class PapisRequestHandler(http.server.BaseHTTPRequestHandler):
         docs = papis.api.get_documents_in_lib(libname, cleaned_query)
         self.page_main(libname, docs, cleaned_query)
 
+    @login_required
     def page_main(self,
                   libname: Optional[str] = None,
                   docs: Optional[List[papis.document.Document]] = None,
@@ -657,13 +709,42 @@ class PapisRequestHandler(http.server.BaseHTTPRequestHandler):
                                   "Server path {0} not understood"
                                   .format(self.path))
 
+    def login(self) -> None:
+        form = cgi.FieldStorage(fp=self.rfile,
+                                headers=self.headers,
+                                environ={"REQUEST_METHOD": "POST"})
+        password = form.getvalue("password")
+        cook = http.cookies.SimpleCookie()  # type: http.cookies.SimpleCookie
+        cook["password"] = password
+        page = ("""
+                  <head>
+                     <meta http-equiv="Refresh" content="0; URL={url}">
+                  </head>
+                """.format(url="/library"))
+        print(page)
+        # print("response sent")
+        # self.command = "GET"
+        # self.path = "/library"
+        # self.requestline = "GET /library HTTP/1.1"
+        # self.requestline_raw = "GET /library HTTP/1.1"
+        self.send_header_html()
+        self.send_response(303)
+        self.command = "GET"
+        self.path = "/library"
+        self.wfile.write(bytes(cook.output(), "utf-8"))
+        self.send_header("Location", "/library")
+        self.send_header_html()
+        self.end_headers()
+        print(cook)
+        print(self.headers)
+        self.wfile.write(bytes(page, "utf-8"))
+        self.wfile.flush()
+
     def update_page_document(self, libname: str, ref: str) -> None:
         db = papis.database.get(libname)
-        form = cgi.FieldStorage(
-            fp=self.rfile,
-            headers=self.headers,
-            environ={"REQUEST_METHOD": "POST"}
-        )
+        form = cgi.FieldStorage(fp=self.rfile,
+                                headers=self.headers,
+                                environ={"REQUEST_METHOD": "POST"})
         docs = db.query_dict(dict(ref=ref))
         if not docs:
             raise Exception("Document with ref %s not "
@@ -676,10 +757,22 @@ class PapisRequestHandler(http.server.BaseHTTPRequestHandler):
         back_url = self.headers.get("Referer", "/library")
         self.redirect(back_url)
 
+    def just_serve(self, fun: Callable[..., t.html_tag]) -> AnyFn:
+        def wrapper(*args: Any, **kwargs: Any) -> None:
+            self.send_response(200)
+            self.send_header_html()
+            self.end_headers()
+            page = fun(*args, **kwargs)
+            self.wfile.write(bytes(str(page), "utf-8"))
+            self.wfile.flush()
+        return wrapper
+
     def do_POST(self) -> None:
         routes = [
             ("^/library/?([^/]+)?/document/ref:(.*)$",
                 self.update_page_document),
+            ("^/login",
+                self.login)
         ]
         self.do_ROUTES(routes)
 
@@ -704,6 +797,8 @@ class PapisRequestHandler(http.server.BaseHTTPRequestHandler):
                 self.send_local_document_file),
             ("^/library/([^/]+)/clear_cache$",
                 self.clear_cache),
+            ("^/login",
+                self.just_serve(_login_page)),
             ("^/api/library$",
                 self.get_libraries),
 

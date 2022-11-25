@@ -62,6 +62,7 @@ general_settings = {
     "add-open": False,
 
     # papis-serve configuration
+    "serve-login-enable": True,
     "serve-user-css": [],
     "serve-user-js": [],
     "serve-font-awesome-css": ("https://cdnjs.cloudflare.com/ajax/"
