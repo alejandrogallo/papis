@@ -33,6 +33,38 @@ TAGS_SPLIT_RX = re.compile(r"\s*[,\s]\s*")
 TAGS_LIST = {}  # type: Dict[str, Optional[Dict[str, int]]]
 QUERY_PLACEHOLDER = "insert query..."
 PAPIS_FILE_ICON_CLASS = "papis-file-icon"
+CITATION_CODE = """
+  const { Cite, util } = require('citation-js')
+  util.setUserAgent(null)
+
+  function papis_get_bibtex_from_doi(doi, where) {
+      let citation = new Cite(doi)
+      let output = citation.format('bibtex', {
+          // format: 'text',
+          format: 'html',
+          template: 'apa',
+          lang: 'en-US'
+      })
+      let el = document.getElementById(where)
+      if (el)
+        document.getElementById(where).innerHTML = output
+  }
+
+  function papis_get_json_from_doi(doi) {
+      return (new Cite(doi)).format('data', {format: 'object',})
+  }
+
+  async function papis_get_all_citations(ref) {
+      let el = document.getElementById(ref)
+      console.log(el)
+      el.querySelectorAll('span[doi]')
+          .forEach((e) => {
+              papis_get_bibtex_from_doi(e.getAttribute("doi"), String(e.id))
+              console.log(e.id)
+          });
+  }
+
+"""
 
 
 def _fa(name: str, namespace: str = "fa") -> str:
@@ -91,6 +123,13 @@ def _header(pretitle: str, extra: Optional[t.html_tag] = None) -> t.html_tag:
         t.script(type="text/javascript",
                  charset="utf8",
                  src=papis.config.getstring("serve-jquery.dataTables-js"))
+
+        t.script(type="text/javascript",
+                 charset="utf8",
+                 src="https://citation-js.github.io/bibtex-generator/bundle.js")
+        (t.script(type="text/javascript", charset="utf8")
+         .add_raw_string(CITATION_CODE))
+
 
         for href in papis.config.getlist("serve-user-css"):
             t.link(rel="stylesheet", type="text/css", href=href)
@@ -415,6 +454,8 @@ def _document_item(libname: str,
                     with t.a():
                         t.attr(data_bs_toggle="modal",
                                cls="",
+                               onclick=("papis_get_all_citations('{}')"
+                                        .format(citations_id)),
                                aria_expanded="false",
                                href="#" + citations_id,
                                role="button")
@@ -422,10 +463,14 @@ def _document_item(libname: str,
                         t.span("citations")
 
                     def body() -> t.html_tag:
+                        t.button("Get all infos",
+                                 onclick=("papis_get_all_citations('{}')"
+                                          .format(citations_id)))
                         with t.ul(cls="list-group") as result:
                             for cit in doc["citations"]:
                                 with t.li():
                                     t.attr(cls=("list-group-item"))
+                                    cit_id = "{}{}".format(id(doc), id(cit))
                                     for key in ("title",
                                                 "author",
                                                 "year",
@@ -437,6 +482,14 @@ def _document_item(libname: str,
                                             target="_blank",
                                             href=("https://doi.org/{}"
                                                   .format(cit["doi"])))
+                                        t.button("get info!",
+                                                 cls="btn btn-outline-success",
+                                                 onclick=("papis_get_"
+                                                          "bibtex_from_doi"
+                                                          "('{doi}', '{where}')"
+                                                          .format(doi=cit["doi"],
+                                                                  where=cit_id)))
+                                        t.span(id=cit_id, doi=cit["doi"])
                                     if "url" in cit:
                                         t.a("url",
                                             target="_blank",
